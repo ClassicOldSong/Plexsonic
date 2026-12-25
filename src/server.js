@@ -8364,6 +8364,10 @@ export async function buildServer(config = loadConfig()) {
       {
         openSubsonicExtensions: [
           {
+            name: 'formPost',
+            versions: [1],
+          },
+          {
             name: 'songLyrics',
             versions: [1],
           },
@@ -8779,8 +8783,8 @@ export async function buildServer(config = loadConfig()) {
       return;
     }
 
-    const artistName = getQueryString(request, 'artist');
-    const size = Math.min(parsePositiveInt(getQueryString(request, 'count'), 50), 500);
+    const artistName = getRequestParam(request, 'artist');
+    const size = Math.min(parsePositiveInt(getRequestParam(request, 'count'), 50), 500);
     if (!artistName) {
       return sendSubsonicError(reply, 70, 'Missing artist');
     }
@@ -10650,7 +10654,7 @@ export async function buildServer(config = loadConfig()) {
       return;
     }
 
-    const rawArtistId = String(getQueryString(request, 'id') || '').trim();
+    const rawArtistId = String(getRequestParam(request, 'id') || '').trim();
     if (!rawArtistId) {
       return sendSubsonicError(reply, 70, 'Missing artist id');
     }
@@ -10887,7 +10891,7 @@ export async function buildServer(config = loadConfig()) {
       return;
     }
 
-    const rawAlbumId = String(getQueryString(request, 'id') || '').trim();
+    const rawAlbumId = String(getRequestParam(request, 'id') || '').trim();
     if (!rawAlbumId) {
       return sendSubsonicError(reply, 70, 'Missing album id');
     }

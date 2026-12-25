@@ -30,6 +30,7 @@ const DEFAULT_LOG_LEVEL = 'warn';
 const DEFAULT_LOG_REQUESTS = false;
 const DEFAULT_TRANSCODE_CLEANUP_INTERVAL_SECONDS = 3600;
 const DEFAULT_TRANSCODE_ARTIFACT_MAX_AGE_SECONDS = 604800;
+const DEFAULT_TRANSCODE_CACHE_MAX_BYTES = 0;
 
 function parsePort(rawPort) {
   const value = Number.parseInt(rawPort ?? `${DEFAULT_PORT}`, 10);
@@ -100,6 +101,10 @@ export function loadConfig(env = process.env) {
     env.TRANSCODE_ARTIFACT_MAX_AGE_SEC,
     DEFAULT_TRANSCODE_ARTIFACT_MAX_AGE_SECONDS,
   );
+  const transcodeCacheMaxBytes = parseNonNegativeInt(
+    env.TRANSCODE_CACHE_MAX_BYTES,
+    DEFAULT_TRANSCODE_CACHE_MAX_BYTES,
+  );
 
   return {
     bindHost,
@@ -110,6 +115,7 @@ export function loadConfig(env = process.env) {
     transcodeCachePath,
     transcodeCleanupIntervalSeconds,
     transcodeArtifactMaxAgeSeconds,
+    transcodeCacheMaxBytes,
     sessionSecret: normalizeSessionSecret(env.SESSION_SECRET),
     tokenEncKey: env.TOKEN_ENC_KEY || null,
     plexInsecureTls: env.PLEX_INSECURE_TLS === '1',

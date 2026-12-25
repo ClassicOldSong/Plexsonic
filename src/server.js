@@ -8752,6 +8752,11 @@ export async function buildServer(config = loadConfig()) {
     }
 
     const size = Math.min(parsePositiveInt(getRequestParam(request, 'size'), 50), 500);
+    const genre = String(getRequestParam(request, 'genre') || '').trim();
+    const rawFromYear = String(getRequestParam(request, 'fromYear') || '').trim();
+    const rawToYear = String(getRequestParam(request, 'toYear') || '').trim();
+    const fromYear = rawFromYear ? Number.parseInt(rawFromYear, 10) : NaN;
+    const toYear = rawToYear ? Number.parseInt(rawToYear, 10) : NaN;
 
     const context = repo.getAccountPlexContext(account.id);
     const plexState = requiredPlexStateForSubsonic(reply, context, tokenCipher);
@@ -8763,8 +8768,30 @@ export async function buildServer(config = loadConfig()) {
       const cacheKey = await ensureSearchBrowseCollectionReady({
         accountId: account.id, plexState, request, collection: 'tracks',
       });
-      const randomTracks = selectRandomTrackRowsStmt.all(cacheKey, size)
-        .map((row) => trackFromCacheRowWithRelations(cacheKey, row));
+      const conditions = ['t.cache_key = ?'];
+      const sqlParams = [cacheKey];
+      if (genre) {
+        conditions.push(
+          'EXISTS (SELECT 1 FROM plex_library_cache_track_genres g WHERE g.cache_key = t.cache_key AND g.track_rating_key = t.rating_key AND lower(g.genre_name) = lower(?))',
+        );
+        sqlParams.push(genre);
+      }
+      if (Number.isInteger(fromYear) && fromYear > 0) {
+        conditions.push('t.year >= ?');
+        sqlParams.push(fromYear);
+      }
+      if (Number.isInteger(toYear) && toYear > 0) {
+        conditions.push('t.year <= ?');
+        sqlParams.push(toYear);
+      }
+      sqlParams.push(size);
+      const hasFilters = Boolean(genre)
+        || (Number.isInteger(fromYear) && fromYear > 0)
+        || (Number.isInteger(toYear) && toYear > 0);
+      const rows = hasFilters
+        ? cacheDb.prepare(`SELECT t.* FROM plex_library_cache_tracks t WHERE ${conditions.join(' AND ')} ORDER BY random() LIMIT ?`).all(...sqlParams)
+        : selectRandomTrackRowsStmt.all(cacheKey, size);
+      const randomTracks = rows.map((row) => trackFromCacheRowWithRelations(cacheKey, row));
       const songs = randomTracks.map((track) => songJson(track));
       return sendSubsonicOk(reply, { randomSongs: songs });
     } catch (error) {

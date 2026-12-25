@@ -349,6 +349,27 @@ export async function pollPlexPin(config, { pinId, code }) {
   };
 }
 
+export async function getPlexUser(config, { plexToken, signal = undefined } = {}) {
+  const token = String(plexToken || '').trim();
+  if (!token) {
+    return null;
+  }
+
+  const url = new URL('/api/v2/user', PLEX_TV_BASE);
+  const response = await fetch(url, {
+    headers: makePlexHeaders(config, token),
+    signal,
+  });
+
+  const payload = await ensureJson(response, 'Plex user lookup');
+  return {
+    id: payload?.id != null ? String(payload.id) : null,
+    username: payload?.username ? String(payload.username) : null,
+    title: payload?.title ? String(payload.title) : null,
+    thumb: payload?.thumb ? String(payload.thumb) : null,
+  };
+}
+
 export async function listPlexServers(config, plexToken) {
   const url = new URL('/api/v2/resources', PLEX_CLIENTS_BASE);
   url.searchParams.set('includeHttps', '1');

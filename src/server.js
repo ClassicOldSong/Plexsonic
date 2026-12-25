@@ -57,6 +57,7 @@ import {
   getAlbum,
   getArtist,
   getMetadata,
+  getPlexUser,
   getTrack,
   listAlbums,
   listAlbumTracks,
@@ -10325,13 +10326,110 @@ export async function buildServer(config = loadConfig()) {
     },
   });
 
+  const avatarUrlCache = new Map();
+  const AVATAR_CACHE_HIT_TTL_MS = 15 * 60 * 1000;
+  const AVATAR_CACHE_MISS_TTL_MS = 5 * 60 * 1000;
+
+  async function resolvePlexAvatarUrl({ accountId, plexToken, signal }) {
+    const tokenHash = createHash('sha256').update(plexToken).digest('hex').slice(0, 16);
+    const cacheKey = `${accountId}:${tokenHash}`;
+    const nowMs = Date.now();
+    const cached = avatarUrlCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) {
+      return cached.url;
+    }
+
+    try {
+      const user = await getPlexUser(config, { plexToken, signal });
+      let validUrl = null;
+      if (user?.thumb) {
+        try {
+          const parsed = new URL(user.thumb);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            validUrl = parsed.toString();
+          }
+        } catch {
+          validUrl = null;
+        }
+      }
+      avatarUrlCache.set(cacheKey, {
+        url: validUrl,
+        expiresAt: nowMs + (validUrl ? AVATAR_CACHE_HIT_TTL_MS : AVATAR_CACHE_MISS_TTL_MS),
+      });
+      return validUrl;
+    } catch (error) {
+      avatarUrlCache.set(cacheKey, {
+        url: null,
+        expiresAt: nowMs + AVATAR_CACHE_MISS_TTL_MS,
+      });
+      throw error;
+    }
+  }
+
   app.get('/rest/getAvatar.view', async (request, reply) => {
     const account = await authenticateSubsonicRequest(request, reply, repo, tokenCipher);
     if (!account) {
       return;
     }
 
-    return sendSubsonicError(reply, 70, 'Avatar not found');
+    const requestedUsername = normalizeUsername(getRequestParam(request, 'username'));
+    if (requestedUsername && safeLower(requestedUsername) !== safeLower(account.username)) {
+      return sendSubsonicError(reply, 70, 'Avatar not found');
+    }
+
+    const context = repo.getAccountPlexContext(account.id);
+    if (!context?.plex_token_enc) {
+      return sendSubsonicError(reply, 70, 'Avatar not found');
+    }
+
+    let plexToken = '';
+    try {
+      plexToken = tokenCipher.decrypt(context.plex_token_enc);
+    } catch {
+      return sendSubsonicError(reply, 70, 'Avatar not found');
+    }
+
+    const controller = new AbortController();
+    const abortOnDisconnect = () => {
+      controller.abort();
+      request.raw.off('aborted', abortOnDisconnect);
+      reply.raw.off('close', abortOnDisconnect);
+    };
+    request.raw.once('aborted', abortOnDisconnect);
+    reply.raw.once('close', abortOnDisconnect);
+
+    try {
+      const avatarUrl = await resolvePlexAvatarUrl({
+        accountId: account.id,
+        plexToken,
+        signal: controller.signal,
+      });
+      if (!avatarUrl) {
+        return sendSubsonicError(reply, 70, 'Avatar not found');
+      }
+
+      // Never forward X-Plex-Token to third-party avatar CDN hosts.
+      const upstream = await fetch(avatarUrl, { signal: controller.signal });
+      if (!upstream.ok || !upstream.body) {
+        await upstream.body?.cancel();
+        return sendSubsonicError(reply, 70, 'Avatar not found');
+      }
+
+      reply.code(upstream.status);
+      for (const headerName of ['content-type', 'content-length', 'cache-control', 'etag']) {
+        const value = upstream.headers.get(headerName);
+        if (value) {
+          reply.header(headerName, value);
+        }
+      }
+      return reply.send(Readable.fromWeb(upstream.body));
+    } catch (error) {
+      if (isClientDisconnected(request, reply)) {
+        return;
+      }
+      request.log.warn({ err: error, accountId: account.id }, 'Failed to fetch Plex avatar');
+      return sendSubsonicError(reply, 70, 'Avatar not found');
+    }
   });
 
   app.get('/rest/getPlaylists.view', async (request, reply) => {

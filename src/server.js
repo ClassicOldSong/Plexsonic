@@ -26,7 +26,7 @@ import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { MIMEType } from 'node:util';
-import Fastify from 'fastify';
+import Fastify, { LogController } from 'fastify';
 import argon2 from 'argon2';
 import fastifyCookie from '@fastify/cookie';
 import fastifyFormbody from '@fastify/formbody';
@@ -4083,7 +4083,9 @@ export async function buildServer(config = loadConfig()) {
         },
       },
     },
-    disableRequestLogging: !config.logRequests,
+    logController: new LogController({
+      disableRequestLogging: !config.logRequests,
+    }),
     rewriteUrl(req) {
       return normalizeRestViewPath(req.url);
     },

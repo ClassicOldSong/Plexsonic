@@ -55,6 +55,8 @@ const ARRAY_CHILDREN_BY_PARENT = {
   topSongs: new Set(['song']),
   similarSongs: new Set(['song']),
   similarSongs2: new Set(['song']),
+  artistInfo: new Set(['similarArtist']),
+  artistInfo2: new Set(['similarArtist']),
   searchResult: new Set(['artist', 'album', 'match']),
   searchResult2: new Set(['artist', 'album', 'song']),
   searchResult3: new Set(['artist', 'album', 'song']),

@@ -66,6 +66,9 @@ import {
   listPlexPlaylistItems,
   listPlexPlaylists,
   listPlexSectionFolder,
+  listRelatedArtists,
+  listRelatedTracks,
+  listSonicallySimilarItems,
   listTracks,
   listMusicSections,
   listPlexServers,
@@ -4324,6 +4327,11 @@ export async function buildServer(config = loadConfig()) {
     FROM plex_library_cache_artists
     WHERE cache_key = ? AND rating_key = ?
     LIMIT 1
+  `);
+  const countAlbumsByArtistRatingKeyStmt = cacheDb.prepare(`
+    SELECT COUNT(1) AS total
+    FROM plex_library_cache_albums
+    WHERE cache_key = ? AND parent_rating_key = ?
   `);
   const selectArtistRowByTitleStmt = cacheDb.prepare(`
     SELECT *
@@ -8820,7 +8828,7 @@ export async function buildServer(config = loadConfig()) {
   async function resolveSimilarSongsSeed({ baseUrl, plexToken, id, preferArtistId = false }) {
     const rawId = String(id || '').trim();
     if (!rawId) {
-      return { artistId: null, excludedTrackId: null };
+      return { seedId: null, artistId: null, excludedTrackId: null };
     }
 
     const tryTrackFirst = !preferArtistId;
@@ -8830,10 +8838,11 @@ export async function buildServer(config = loadConfig()) {
         plexToken,
         trackId: rawId,
       });
-      if (track?.grandparentRatingKey) {
+      if (track?.ratingKey) {
         return {
-          artistId: String(track.grandparentRatingKey),
-          excludedTrackId: String(track.ratingKey || ''),
+          seedId: String(track.ratingKey),
+          artistId: track.grandparentRatingKey ? String(track.grandparentRatingKey) : null,
+          excludedTrackId: String(track.ratingKey),
         };
       }
     }
@@ -8844,7 +8853,11 @@ export async function buildServer(config = loadConfig()) {
       artistId: rawId,
     });
     if (artist?.ratingKey) {
-      return { artistId: String(artist.ratingKey), excludedTrackId: null };
+      return {
+        seedId: String(artist.ratingKey),
+        artistId: String(artist.ratingKey),
+        excludedTrackId: null,
+      };
     }
 
     const album = await getAlbum({
@@ -8852,8 +8865,12 @@ export async function buildServer(config = loadConfig()) {
       plexToken,
       albumId: rawId,
     });
-    if (album?.parentRatingKey) {
-      return { artistId: String(album.parentRatingKey), excludedTrackId: null };
+    if (album?.ratingKey) {
+      return {
+        seedId: String(album.ratingKey),
+        artistId: album.parentRatingKey ? String(album.parentRatingKey) : null,
+        excludedTrackId: null,
+      };
     }
 
     if (preferArtistId) {
@@ -8862,15 +8879,36 @@ export async function buildServer(config = loadConfig()) {
         plexToken,
         trackId: rawId,
       });
-      if (track?.grandparentRatingKey) {
+      if (track?.ratingKey) {
         return {
-          artistId: String(track.grandparentRatingKey),
-          excludedTrackId: String(track.ratingKey || ''),
+          seedId: String(track.ratingKey),
+          artistId: track.grandparentRatingKey ? String(track.grandparentRatingKey) : null,
+          excludedTrackId: String(track.ratingKey),
         };
       }
     }
 
-    return { artistId: null, excludedTrackId: null };
+    return { seedId: null, artistId: null, excludedTrackId: null };
+  }
+
+  function filterUniquePlayableTracks(tracks, { excludedTrackId = null, count = 50 } = {}) {
+    const seen = new Set();
+    const filtered = [];
+    for (const track of Array.isArray(tracks) ? tracks : []) {
+      const ratingKey = String(track?.ratingKey || '').trim();
+      if (!ratingKey || ratingKey === excludedTrackId || seen.has(ratingKey)) {
+        continue;
+      }
+      if (!isPlayablePlexAudioTrack(track)) {
+        continue;
+      }
+      seen.add(ratingKey);
+      filtered.push(track);
+      if (filtered.length >= count) {
+        break;
+      }
+    }
+    return filtered;
   }
 
   async function loadSimilarSongsFromPlex({ plexState, id, count, preferArtistId = false }) {
@@ -8881,8 +8919,52 @@ export async function buildServer(config = loadConfig()) {
       preferArtistId,
     });
 
-    if (!seed.artistId) {
+    if (!seed.seedId && !seed.artistId) {
       return null;
+    }
+
+    const fetchLimit = Math.min(count + 5, 500);
+
+    if (seed.seedId) {
+      try {
+        const nearestItems = await listSonicallySimilarItems({
+          baseUrl: plexState.baseUrl,
+          plexToken: plexState.plexToken,
+          id: seed.seedId,
+          limit: fetchLimit,
+        });
+        const sonicTracks = filterUniquePlayableTracks(nearestItems, {
+          excludedTrackId: seed.excludedTrackId,
+          count,
+        });
+        if (sonicTracks.length > 0) {
+          return sonicTracks;
+        }
+      } catch (error) {
+        app.log.debug({ err: error, seedId: seed.seedId }, 'Sonic nearest lookup unavailable; trying related hubs');
+      }
+
+      try {
+        const relatedItems = await listRelatedTracks({
+          baseUrl: plexState.baseUrl,
+          plexToken: plexState.plexToken,
+          id: seed.seedId,
+          count: fetchLimit,
+        });
+        const relatedTracks = filterUniquePlayableTracks(relatedItems, {
+          excludedTrackId: seed.excludedTrackId,
+          count,
+        });
+        if (relatedTracks.length > 0) {
+          return relatedTracks;
+        }
+      } catch (error) {
+        app.log.debug({ err: error, seedId: seed.seedId }, 'Related hubs lookup unavailable; falling back to artist tracks');
+      }
+    }
+
+    if (!seed.artistId) {
+      return [];
     }
 
     const tracks = await listArtistTracks({
@@ -8891,19 +8973,10 @@ export async function buildServer(config = loadConfig()) {
       artistId: seed.artistId,
     });
 
-    const seen = new Set();
-    const filtered = [];
-    for (const track of tracks) {
-      const ratingKey = String(track?.ratingKey || '').trim();
-      if (!ratingKey || ratingKey === seed.excludedTrackId || seen.has(ratingKey)) {
-        continue;
-      }
-      if (!isPlayablePlexAudioTrack(track)) {
-        continue;
-      }
-      seen.add(ratingKey);
-      filtered.push(track);
-    }
+    const filtered = filterUniquePlayableTracks(tracks, {
+      excludedTrackId: seed.excludedTrackId,
+      count: Number.MAX_SAFE_INTEGER,
+    });
 
     return shuffleInPlace(filtered).slice(0, count);
   }
@@ -10745,6 +10818,81 @@ export async function buildServer(config = loadConfig()) {
     }
   });
 
+  async function loadSimilarArtistsFromPlex({ plexState, artistId, count = 20 }) {
+    const selfId = String(artistId || '').trim();
+    if (!selfId || count <= 0) {
+      return [];
+    }
+
+    const fetchLimit = Math.min(count + 5, 500);
+    const seen = new Set([selfId]);
+    const results = [];
+
+    const appendUniqueArtists = (items) => {
+      for (const item of Array.isArray(items) ? items : []) {
+        if (String(item?.type || '').toLowerCase() !== 'artist') {
+          continue;
+        }
+        const key = String(item?.ratingKey || '').trim();
+        if (!key || seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        results.push(item);
+        if (results.length >= count) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    try {
+      const nearestItems = await listSonicallySimilarItems({
+        baseUrl: plexState.baseUrl,
+        plexToken: plexState.plexToken,
+        id: selfId,
+        limit: fetchLimit,
+      });
+      if (appendUniqueArtists(nearestItems)) {
+        return results;
+      }
+    } catch (error) {
+      app.log.debug({ err: error, artistId: selfId }, 'Sonic similar artists lookup unavailable');
+    }
+
+    try {
+      const relatedArtists = await listRelatedArtists({
+        baseUrl: plexState.baseUrl,
+        plexToken: plexState.plexToken,
+        id: selfId,
+        count: fetchLimit,
+      });
+      appendUniqueArtists(relatedArtists);
+    } catch (error) {
+      app.log.debug({ err: error, artistId: selfId }, 'Related artists hub lookup unavailable');
+    }
+
+    return results;
+  }
+
+  function formatSimilarArtistEntry(item, { includeAlbumCount = false } = {}) {
+    const id = String(item?.ratingKey || '').trim();
+    const name = firstNonEmptyText([item?.title, item?.name], id ? `Artist ${id}` : 'Unknown Artist');
+    const entry = {
+      id,
+      name,
+      coverArt: id || undefined,
+      ...subsonicRatingAttrs(item),
+    };
+    if (includeAlbumCount) {
+      const albumCount = artistAlbumCountValue(item);
+      if (albumCount > 0) {
+        entry.albumCount = albumCount;
+      }
+    }
+    return entry;
+  }
+
   app.get('/rest/getArtistInfo.view', async (request, reply) => {
     const account = await authenticateSubsonicRequest(request, reply, repo, tokenCipher);
     if (!account) {
@@ -10755,6 +10903,7 @@ export async function buildServer(config = loadConfig()) {
     if (!rawArtistId) {
       return sendSubsonicError(reply, 70, 'Missing artist id');
     }
+    const count = Math.min(parsePositiveInt(getRequestParam(request, 'count'), 20), 500);
 
     const context = repo.getAccountPlexContext(account.id);
     const plexState = requiredPlexStateForSubsonic(reply, context, tokenCipher);
@@ -10799,12 +10948,21 @@ export async function buildServer(config = loadConfig()) {
         return sendSubsonicError(reply, 70, 'Artist not found');
       }
 
+      const similarItems = await loadSimilarArtistsFromPlex({
+        plexState,
+        artistId: artist.ratingKey || artistId,
+        count,
+      });
+      applyCachedRatingOverridesForAccount({ accountId: account.id, plexState, items: similarItems });
+      const similarArtist = similarItems.map((item) => formatSimilarArtistEntry(item, { includeAlbumCount: false }));
+
       const biography = artistBioFromPlex(artist);
       const musicBrainzId = extractMusicBrainzArtistId(artist);
       return sendSubsonicOk(reply, {
         artistInfo: {
           biography: biography || undefined,
           musicBrainzId: musicBrainzId || undefined,
+          similarArtist: similarArtist.length > 0 ? similarArtist : undefined,
         },
       });
     } catch (error) {
@@ -10823,6 +10981,7 @@ export async function buildServer(config = loadConfig()) {
     if (!rawArtistId) {
       return sendSubsonicError(reply, 70, 'Missing artist id');
     }
+    const count = Math.min(parsePositiveInt(getRequestParam(request, 'count'), 20), 500);
 
     const context = repo.getAccountPlexContext(account.id);
     const plexState = requiredPlexStateForSubsonic(reply, context, tokenCipher);
@@ -10867,12 +11026,44 @@ export async function buildServer(config = loadConfig()) {
         return sendSubsonicError(reply, 70, 'Artist not found');
       }
 
+      const similarItems = await loadSimilarArtistsFromPlex({
+        plexState,
+        artistId: artist.ratingKey || artistId,
+        count,
+      });
+      applyCachedRatingOverridesForAccount({ accountId: account.id, plexState, items: similarItems });
+      const info2CacheKey = searchBrowseCacheKey(account.id, plexState);
+      for (const item of similarItems) {
+        if (artistAlbumCountValue(item) > 0) {
+          continue;
+        }
+        const key = String(item?.ratingKey || '');
+        const cachedRow = selectArtistRowByRatingKeyStmt.get(info2CacheKey, key);
+        const cachedCount = cachedRow
+          ? artistAlbumCountValue({
+            albumCount: cachedRow.album_count,
+            childCount: cachedRow.child_count,
+            leafCount: cachedRow.leaf_count,
+          })
+          : 0;
+        if (cachedCount > 0) {
+          item.albumCount = cachedCount;
+          continue;
+        }
+        const albumRowsCount = Number(countAlbumsByArtistRatingKeyStmt.get(info2CacheKey, key)?.total || 0);
+        if (albumRowsCount > 0) {
+          item.albumCount = albumRowsCount;
+        }
+      }
+      const similarArtist = similarItems.map((item) => formatSimilarArtistEntry(item, { includeAlbumCount: true }));
+
       const biography = artistBioFromPlex(artist);
       const musicBrainzId = extractMusicBrainzArtistId(artist);
       return sendSubsonicOk(reply, {
         artistInfo2: {
           biography: biography || undefined,
           musicBrainzId: musicBrainzId || undefined,
+          similarArtist: similarArtist.length > 0 ? similarArtist : undefined,
         },
       });
     } catch (error) {

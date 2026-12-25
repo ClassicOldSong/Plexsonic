@@ -75,6 +75,8 @@ const ARRAY_CHILDREN_BY_PARENT = {
 const SCALAR_CHILDREN_BY_PARENT = {
   artistInfo: new Set(['biography', 'musicBrainzId']),
   artistInfo2: new Set(['biography', 'musicBrainzId']),
+  albumInfo: new Set(['notes', 'musicBrainzId']),
+  albumInfo2: new Set(['notes', 'musicBrainzId']),
 };
 
 function sanitizeXmlText(value) {

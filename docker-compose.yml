@@ -21,6 +21,7 @@ services:
       PLEX_INSECURE_TLS: "${PLEX_INSECURE_TLS:-0}"
       LOG_LEVEL: "${LOG_LEVEL:-warn}"
       LOG_REQUESTS: "${LOG_REQUESTS:-0}"
+      ALLOW_SIGNUP: "${ALLOW_SIGNUP:-}"
     ports:
       - "${PORT:-3127}:${PORT:-3127}"
     volumes:

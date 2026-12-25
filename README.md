@@ -72,6 +72,7 @@ LICENSE_EMAIL=
 PLEX_INSECURE_TLS=0
 LOG_LEVEL=warn
 LOG_REQUESTS=0
+ALLOW_SIGNUP=
 ```
 
 ### Important env vars
@@ -89,6 +90,7 @@ LOG_REQUESTS=0
 - `TOKEN_ENC_KEY`: optional but recommended 32-byte key (hex or base64) used to encrypt stored Plex tokens.
 - `LOG_LEVEL`: logger level (`trace`, `debug`, `info`, `warn`, `error`, `fatal`).
 - `LOG_REQUESTS`: set to `1` to enable incoming request logs. Very verbose, and can expose login credentials. (`0` by default).
+- `ALLOW_SIGNUP`: optional override to enable (`1`/`true`) or disable (`0`/`false`) new user registration. When empty, registration defaults to enabled and can be toggled from the Web UI by the first created account.
 
 Generate secrets (examples):
 

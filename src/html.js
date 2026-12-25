@@ -325,7 +325,43 @@ export function signupPage(notice = '') {
   });
 }
 
-export function loginPage(notice = '') {
+function signupSettingsSection(signupControl) {
+  if (!signupControl) {
+    return '';
+  }
+
+  const enabled = Boolean(signupControl.enabled);
+  const statusHtml = enabled
+    ? `<span style="color: var(--success); font-weight: 600;">Enabled</span>`
+    : `<span style="font-weight: 600;">Disabled</span>`;
+
+  if (signupControl.lockedByEnv) {
+    return `
+      <div style="margin-top: 32px; border-top: 1px solid var(--border); padding-top: 24px;">
+        <h2 style="font-size: 1.25rem; margin-bottom: 12px;">Registration</h2>
+        <p><strong>New user signup:</strong> ${statusHtml}</p>
+        <p>Managed by the <code>ALLOW_SIGNUP</code> environment variable.</p>
+      </div>
+    `;
+  }
+
+  const nextValue = enabled ? '0' : '1';
+  const buttonLabel = enabled ? 'Disable registration' : 'Enable registration';
+
+  return `
+    <div style="margin-top: 32px; border-top: 1px solid var(--border); padding-top: 24px;">
+      <h2 style="font-size: 1.25rem; margin-bottom: 12px;">Registration</h2>
+      <p><strong>New user signup:</strong> ${statusHtml}</p>
+      <form method="post" action="/account/settings/signup">
+        <input type="hidden" name="enabled" value="${nextValue}" />
+        <button type="submit">${buttonLabel}</button>
+      </form>
+    </div>
+  `;
+}
+
+export function loginPage(notice = '', { signupEnabled = true } = {}) {
+  const links = signupEnabled ? actionLinks([{ href: '/signup', label: 'Create account' }]) : '';
   return pageTemplate({
     title: 'Sign In',
     notice,
@@ -341,12 +377,12 @@ export function loginPage(notice = '') {
         </label>
         <button type="submit">Sign in</button>
       </form>
-      ${actionLinks([{ href: '/signup', label: 'Create account' }])}
+      ${links}
     `,
   });
 }
 
-export function linkPlexPage(username, notice = '') {
+export function linkPlexPage(username, notice = '', { signupControl = null } = {}) {
   return pageTemplate({
     title: 'Link Plex',
     notice,
@@ -367,6 +403,7 @@ export function linkPlexPage(username, notice = '') {
           <button type="submit">Sign out</button>
         </form>
       </div>
+      ${signupSettingsSection(signupControl)}
       <script>
         function openPlexAuthPopup(name) {
           const width = 540;
@@ -394,6 +431,7 @@ export function linkedPlexPage({
   serverName = null,
   libraryName = null,
   notice = '',
+  signupControl = null,
 }) {
   const statusLines = [
     `<p><strong>User:</strong> ${escapeHtml(username)}</p>`,
@@ -429,6 +467,7 @@ export function linkedPlexPage({
           <button type="submit">Sign out</button>
         </form>
       </div>
+      ${signupSettingsSection(signupControl)}
       <form method="post" action="/account/password" style="margin-top: 48px; border-top: 1px solid var(--border); padding-top: 24px;">
         <h2 style="font-size: 1.25rem; margin-bottom: 20px;">Change Password</h2>
         <label>Current password

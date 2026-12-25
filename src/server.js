@@ -7702,11 +7702,37 @@ export async function buildServer(config = loadConfig()) {
     return reply.code(202).send({ ok: true });
   });
 
+  function isSignupEnabled() {
+    if (config.allowSignup !== null && config.allowSignup !== undefined) {
+      return Boolean(config.allowSignup);
+    }
+    const stored = repo.getSetting('signup_enabled');
+    if (stored === null) {
+      return true;
+    }
+    return stored === '1';
+  }
+
+  function isAdminAccount(accountId) {
+    const firstAccountId = repo.getFirstAccountId();
+    return Boolean(firstAccountId && firstAccountId === accountId);
+  }
+
+  function getSignupControlForAccount(accountId) {
+    if (!isAdminAccount(accountId)) {
+      return null;
+    }
+    return {
+      enabled: isSignupEnabled(),
+      lockedByEnv: config.allowSignup !== null && config.allowSignup !== undefined,
+    };
+  }
+
   app.get('/', async (request, reply) => {
     if (request.session.accountId) {
       return reply.redirect('/link/plex');
     }
-    if (repo.hasAnyAccount()) {
+    if (repo.hasAnyAccount() || !isSignupEnabled()) {
       return reply.redirect('/login');
     }
     return reply.redirect('/signup');
@@ -7716,11 +7742,24 @@ export async function buildServer(config = loadConfig()) {
     if (request.session.accountId) {
       return reply.redirect('/link/plex');
     }
+    if (!isSignupEnabled()) {
+      return reply
+        .code(403)
+        .type('text/html; charset=utf-8')
+        .send(loginPage('Registration is currently disabled.', { signupEnabled: false }));
+    }
 
     return reply.type('text/html; charset=utf-8').send(signupPage(getRouteNotice(request)));
   });
 
   app.post('/signup', async (request, reply) => {
+    if (!isSignupEnabled()) {
+      return reply
+        .code(403)
+        .type('text/html; charset=utf-8')
+        .send(loginPage('Registration is currently disabled.', { signupEnabled: false }));
+    }
+
     const username = normalizeUsername(request.body?.username);
     const password = normalizePassword(request.body?.password);
 
@@ -7762,7 +7801,9 @@ export async function buildServer(config = loadConfig()) {
   });
 
   app.get('/login', async (request, reply) => {
-    return reply.type('text/html; charset=utf-8').send(loginPage(getRouteNotice(request)));
+    return reply
+      .type('text/html; charset=utf-8')
+      .send(loginPage(getRouteNotice(request), { signupEnabled: isSignupEnabled() }));
   });
 
   app.post('/login', async (request, reply) => {
@@ -7778,7 +7819,10 @@ export async function buildServer(config = loadConfig()) {
         reason: 'account_not_found_or_disabled',
         hasPassword: password !== '',
       });
-      return reply.code(401).type('text/html; charset=utf-8').send(loginPage('Invalid username or password.'));
+      return reply
+        .code(401)
+        .type('text/html; charset=utf-8')
+        .send(loginPage('Invalid username or password.', { signupEnabled: isSignupEnabled() }));
     }
 
     const passwordValid = await argon2.verify(account.password_hash, password);
@@ -7790,7 +7834,10 @@ export async function buildServer(config = loadConfig()) {
         reason: 'password_mismatch',
         hasPassword: password !== '',
       });
-      return reply.code(401).type('text/html; charset=utf-8').send(loginPage('Invalid username or password.'));
+      return reply
+        .code(401)
+        .type('text/html; charset=utf-8')
+        .send(loginPage('Invalid username or password.', { signupEnabled: isSignupEnabled() }));
     }
 
     syncStoredSubsonicPassword(repo, tokenCipher, account, password);
@@ -7877,6 +7924,7 @@ export async function buildServer(config = loadConfig()) {
       return;
     }
 
+    const signupControl = getSignupControlForAccount(account.id);
     const plexContext = repo.getAccountPlexContext(account.id);
     if (plexContext?.plex_token_enc) {
       return reply
@@ -7887,13 +7935,14 @@ export async function buildServer(config = loadConfig()) {
             serverName: plexContext.server_name || null,
             libraryName: plexContext.music_section_name || (plexContext.music_section_id ? 'Selected' : null),
             notice: getRouteNotice(request),
+            signupControl,
           }),
         );
     }
 
     return reply
       .type('text/html; charset=utf-8')
-      .send(linkPlexPage(account.username, getRouteNotice(request)));
+      .send(linkPlexPage(account.username, getRouteNotice(request), { signupControl }));
   });
 
   app.post('/link/plex/start', async (request, reply) => {
@@ -7928,6 +7977,35 @@ export async function buildServer(config = loadConfig()) {
         .type('text/html; charset=utf-8')
         .send(linkPlexPage(account.username, 'Failed to create Plex PIN session. Try again.'));
     }
+  });
+
+  app.post('/account/settings/signup', async (request, reply) => {
+    const account = await requireWebSessionAccount(request, reply, repo);
+    if (!account) {
+      return;
+    }
+
+    if (!isAdminAccount(account.id)) {
+      return reply.code(403).type('text/plain; charset=utf-8').send('Forbidden');
+    }
+
+    if (config.allowSignup !== null && config.allowSignup !== undefined) {
+      return reply.redirect('/link/plex?notice=Registration%20setting%20is%20managed%20by%20ALLOW_SIGNUP');
+    }
+
+    const rawEnabled = String(request.body?.enabled ?? '').trim().toLowerCase();
+    let enabledValue;
+    if (['1', 'true', 'yes', 'on'].includes(rawEnabled)) {
+      enabledValue = '1';
+    } else if (['0', 'false', 'no', 'off'].includes(rawEnabled)) {
+      enabledValue = '0';
+    } else {
+      return reply.redirect('/link/plex?notice=Invalid%20registration%20setting');
+    }
+
+    repo.setSetting('signup_enabled', enabledValue);
+    const label = enabledValue === '1' ? 'enabled' : 'disabled';
+    return reply.redirect(`/link/plex?notice=Registration%20settings%20updated%20(${label})`);
   });
 
   app.post('/account/plex/unlink', async (request, reply) => {

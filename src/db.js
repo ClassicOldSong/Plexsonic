@@ -100,6 +100,12 @@ export function migrate(db) {
 
     CREATE INDEX IF NOT EXISTS idx_web_sessions_expires_at
       ON web_sessions(expires_at);
+
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
 
   const accountColumns = db.prepare(`PRAGMA table_info(accounts)`).all();
@@ -381,6 +387,28 @@ export function createRepositories(db) {
     LIMIT 1
   `);
 
+  const getFirstAccountIdStmt = db.prepare(`
+    SELECT id
+    FROM accounts
+    ORDER BY created_at ASC, rowid ASC
+    LIMIT 1
+  `);
+
+  const getSettingStmt = db.prepare(`
+    SELECT value
+    FROM app_settings
+    WHERE key = ?
+  `);
+
+  const upsertSettingStmt = db.prepare(`
+    INSERT INTO app_settings (key, value, updated_at)
+    VALUES (@key, @value, @updated_at)
+    ON CONFLICT(key)
+    DO UPDATE SET
+      value = excluded.value,
+      updated_at = excluded.updated_at
+  `);
+
   const upsertPlexLinkStmt = db.prepare(`
     INSERT INTO plex_links (account_id, plex_token_enc, plex_token_created_at)
     VALUES (@account_id, @plex_token_enc, @plex_token_created_at)
@@ -562,6 +590,23 @@ export function createRepositories(db) {
 
     hasAnyAccount() {
       return Boolean(hasAnyAccountStmt.get());
+    },
+
+    getFirstAccountId() {
+      return getFirstAccountIdStmt.get()?.id || null;
+    },
+
+    getSetting(key) {
+      const row = getSettingStmt.get(key);
+      return row ? row.value : null;
+    },
+
+    setSetting(key, value) {
+      upsertSettingStmt.run({
+        key,
+        value: String(value),
+        updated_at: nowEpochSeconds(),
+      });
     },
 
     upsertPlexLink({ accountId, encryptedToken }) {

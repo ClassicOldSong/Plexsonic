@@ -59,6 +59,20 @@ function parseBoolean(value, fallback = false) {
   return ['1', 'true', 'yes', 'on'].includes(normalized);
 }
 
+function parseOptionalBoolean(value, name) {
+  if (value == null || String(value).trim() === '') {
+    return null;
+  }
+  const normalized = String(value).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) {
+    return true;
+  }
+  if (['0', 'false', 'no', 'off'].includes(normalized)) {
+    return false;
+  }
+  throw new Error(`Invalid ${name}: ${value}`);
+}
+
 function parseNonNegativeInt(value, fallback) {
   if (value == null || value === '') {
     return fallback;
@@ -120,5 +134,6 @@ export function loadConfig(env = process.env) {
     licenseEmail: env.LICENSE_EMAIL || '',
     logLevel: env.LOG_LEVEL || DEFAULT_LOG_LEVEL,
     logRequests: parseBoolean(env.LOG_REQUESTS, DEFAULT_LOG_REQUESTS),
+    allowSignup: parseOptionalBoolean(env.ALLOW_SIGNUP, 'ALLOW_SIGNUP'),
   };
 }

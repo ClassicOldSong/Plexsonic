@@ -2882,13 +2882,16 @@ function buildPlainLyricsFromStructuredLyrics(entries) {
 }
 
 function playlistAttrs(playlist, owner, fallbackIso) {
-  const coverArt = firstNonEmptyText([playlist?.thumb, playlist?.art], undefined);
+  const coverArt = firstNonEmptyText([playlist?.thumb, playlist?.composite, playlist?.art], '') || undefined;
+  const comment = normalizePlainText(playlist?.summary) || undefined;
+  const isSmart = parseBooleanLike(playlist?.smart, false);
   return {
     id: playlist.ratingKey,
     name: playlist.title || `Playlist ${playlist.ratingKey}`,
+    comment,
     owner,
     public: false,
-    readonly: false,
+    readonly: isSmart,
     songCount: playlist.leafCount || 0,
     duration: durationSeconds(playlist.duration),
     coverArt,
@@ -11341,7 +11344,7 @@ export async function buildServer(config = loadConfig()) {
           id: resolvedId || id,
         });
 
-        thumbPath = metadata?.thumb || metadata?.art || metadata?.parentThumb || metadata?.grandparentThumb || null;
+        thumbPath = metadata?.thumb || metadata?.composite || metadata?.art || metadata?.parentThumb || metadata?.grandparentThumb || null;
       }
 
       if (!thumbPath) {

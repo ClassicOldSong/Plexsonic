@@ -84,6 +84,7 @@ LOG_REQUESTS=0
 - `TRANSCODE_CACHE_PATH`: local cache directory for ffmpeg-transcoded stream outputs.
 - `TRANSCODE_CLEANUP_INTERVAL_SEC`: periodic cleanup interval for transcode artifacts (`0` disables cleanup).
 - `TRANSCODE_ARTIFACT_MAX_AGE_SEC`: max artifact age before cleanup removes it (`0` disables cleanup).
+- `TRANSCODE_CACHE_MAX_BYTES`: optional LRU size cap in bytes for completed cached transcodes (`0` disables size-based eviction). Active `.tmp-*` files are skipped during size eviction.
 - `PLEX_WEBHOOK_TOKEN`: optional shared secret for `/webhooks/plex`. If set, webhook calls must provide this token.
 - `SESSION_SECRET`: cookie/session signing secret. Keep stable across restarts.
 - `TOKEN_ENC_KEY`: optional but recommended 32-byte key (hex or base64) used to encrypt stored Plex tokens.

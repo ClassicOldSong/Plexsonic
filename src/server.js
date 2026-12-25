@@ -1825,16 +1825,23 @@ async function streamTrackWithLocalTranscode({
 async function pruneExpiredTranscodeArtifacts({
   rootDir,
   maxAgeMs,
+  maxBytes = 0,
   nowMs = Date.now(),
 }) {
   const normalizedRoot = String(rootDir || '').trim();
-  if (!normalizedRoot || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
-    return { removedFiles: 0, removedDirectories: 0 };
+  const hasMaxAge = Number.isFinite(maxAgeMs) && maxAgeMs > 0;
+  const hasMaxBytes = Number.isFinite(maxBytes) && maxBytes > 0;
+  if (!normalizedRoot || (!hasMaxAge && !hasMaxBytes)) {
+    return { removedFiles: 0, removedDirectories: 0, removedBytes: 0, totalBytes: 0 };
   }
 
-  const cutoffMs = nowMs - maxAgeMs;
+  const cutoffMs = hasMaxAge ? nowMs - maxAgeMs : Number.NEGATIVE_INFINITY;
   let removedFiles = 0;
   let removedDirectories = 0;
+  let removedBytes = 0;
+  let totalBytes = 0;
+  const liveFiles = [];
+  const directories = [];
 
   const walk = async (dirPath, { isRoot = false } = {}) => {
     let entries = [];
@@ -1856,39 +1863,75 @@ async function pruneExpiredTranscodeArtifacts({
 
       try {
         const stats = await fsp.stat(fullPath);
-        if (stats.mtimeMs <= cutoffMs) {
+        const isTempFile = entry.name.includes('.tmp-');
+        if (hasMaxAge && stats.mtimeMs <= cutoffMs) {
           await fsp.rm(fullPath, { force: true });
           removedFiles += 1;
+          removedBytes += stats.size;
+          continue;
         }
+        // Keep active in-progress temp files untouched by LRU size eviction.
+        if (isTempFile) {
+          continue;
+        }
+        totalBytes += stats.size;
+        liveFiles.push({
+          fullPath,
+          size: stats.size,
+          lastUsedMs: Math.max(stats.atimeMs || 0, stats.mtimeMs || 0),
+          mtimeMs: stats.mtimeMs || 0,
+        });
       } catch { }
     }
 
-    if (isRoot) {
-      return;
-    }
-
-    if (await removeDirectoryIfEmpty(dirPath)) {
-      removedDirectories += 1;
+    if (!isRoot) {
+      directories.push(dirPath);
     }
   };
 
   await walk(normalizedRoot, { isRoot: true });
-  return { removedFiles, removedDirectories };
+
+  if (hasMaxBytes && totalBytes > maxBytes) {
+    liveFiles.sort((a, b) => (a.lastUsedMs - b.lastUsedMs) || (a.mtimeMs - b.mtimeMs));
+    for (const file of liveFiles) {
+      if (totalBytes <= maxBytes) {
+        break;
+      }
+      try {
+        await fsp.rm(file.fullPath, { force: true });
+        totalBytes -= file.size;
+        removedBytes += file.size;
+        removedFiles += 1;
+      } catch { }
+    }
+  }
+
+  // Remove empty subdirectories bottom-up (walk appended children before parents).
+  for (const dirPath of directories) {
+    if (await removeDirectoryIfEmpty(dirPath)) {
+      removedDirectories += 1;
+    }
+  }
+
+  return { removedFiles, removedDirectories, removedBytes, totalBytes };
 }
 
 function startTranscodeArtifactCleanupScheduler({
   rootDir,
   intervalMs,
   maxAgeMs,
+  maxBytes = 0,
   logger,
 }) {
   const normalizedIntervalMs = Number(intervalMs || 0);
   const normalizedMaxAgeMs = Number(maxAgeMs || 0);
+  const normalizedMaxBytes = Number(maxBytes || 0);
+  const hasMaxAge = Number.isFinite(normalizedMaxAgeMs) && normalizedMaxAgeMs > 0;
+  const hasMaxBytes = Number.isFinite(normalizedMaxBytes) && normalizedMaxBytes > 0;
   if (
     !Number.isFinite(normalizedIntervalMs) ||
     normalizedIntervalMs <= 0 ||
-    !Number.isFinite(normalizedMaxAgeMs) ||
-    normalizedMaxAgeMs <= 0
+    (!hasMaxAge && !hasMaxBytes)
   ) {
     return null;
   }
@@ -1898,20 +1941,27 @@ function startTranscodeArtifactCleanupScheduler({
       const result = await pruneExpiredTranscodeArtifacts({
         rootDir,
         maxAgeMs: normalizedMaxAgeMs,
+        maxBytes: normalizedMaxBytes,
       });
       if (result.removedFiles > 0 || result.removedDirectories > 0) {
         logger.info(
           {
             removedFiles: result.removedFiles,
             removedDirectories: result.removedDirectories,
+            removedBytes: result.removedBytes,
+            totalBytes: result.totalBytes,
             rootDir,
             maxAgeMs: normalizedMaxAgeMs,
+            maxBytes: normalizedMaxBytes,
           },
-          'Removed expired transcode artifacts',
+          'Removed expired or over-limit transcode artifacts',
         );
       }
     } catch (error) {
-      logger.warn({ err: error, rootDir, maxAgeMs: normalizedMaxAgeMs }, 'Transcode artifact cleanup failed');
+      logger.warn(
+        { err: error, rootDir, maxAgeMs: normalizedMaxAgeMs, maxBytes: normalizedMaxBytes },
+        'Transcode artifact cleanup failed',
+      );
     }
   };
 
@@ -4123,10 +4173,15 @@ export async function buildServer(config = loadConfig()) {
     0,
     Number(config.transcodeArtifactMaxAgeSeconds || 0) * 1000,
   );
+  const transcodeCacheMaxBytes = Math.max(
+    0,
+    Number(config.transcodeCacheMaxBytes || 0),
+  );
   const transcodeArtifactCleanupTimer = startTranscodeArtifactCleanupScheduler({
     rootDir: transcodeCacheRoot,
     intervalMs: transcodeCleanupIntervalMs,
     maxAgeMs: transcodeArtifactMaxAgeMs,
+    maxBytes: transcodeCacheMaxBytes,
     logger: app.log,
   });
 

@@ -60,3 +60,66 @@ test('transcode cleanup removes empty cache directories and keeps live files', a
   await assert.rejects(fs.stat(path.join(root, 'empty')), { code: 'ENOENT' });
   assert.equal(await fs.readFile(path.join(root, 'live', 'track.flac'), 'utf8'), 'active');
 });
+
+test('transcode cleanup evicts least-recently-used completed files over TRANSCODE_CACHE_MAX_BYTES and keeps temp files', async (t) => {
+  await fs.mkdir('data', { recursive: true });
+  const root = await fs.mkdtemp(path.resolve('data/review-lru-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const oldDir = path.join(root, 'old');
+  const newDir = path.join(root, 'new');
+  await fs.mkdir(oldDir);
+  await fs.mkdir(newDir);
+
+  const oldFile = path.join(oldDir, 'old.mp3');
+  const midFile = path.join(newDir, 'mid.mp3');
+  const newFile = path.join(newDir, 'new.mp3');
+  const tmpFile = path.join(newDir, 'active.mp3.tmp-123');
+
+  await fs.writeFile(oldFile, Buffer.alloc(100));
+  await fs.writeFile(midFile, Buffer.alloc(100));
+  await fs.writeFile(newFile, Buffer.alloc(100));
+  await fs.writeFile(tmpFile, Buffer.alloc(100));
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  await fs.utimes(oldFile, nowSec - 300, nowSec - 300);
+  await fs.utimes(midFile, nowSec - 10, nowSec - 200); // recently accessed -> should beat oldFile
+  await fs.utimes(newFile, nowSec - 100, nowSec - 100);
+  await fs.utimes(tmpFile, nowSec - 500, nowSec - 500);
+
+  const watcher = watch(oldDir);
+  t.after(() => watcher.close());
+  const oldRemoved = new Promise((resolve, reject) => {
+    const check = async () => {
+      try {
+        await fs.stat(oldFile);
+      } catch (error) {
+        if (error.code === 'ENOENT') resolve();
+        else reject(error);
+      }
+    };
+    watcher.on('change', check);
+    watcher.on('error', reject);
+    AbortSignal.timeout(2000).addEventListener('abort', () => reject(new Error('oldFile was not evicted')), { once: true });
+    void check();
+  });
+  oldRemoved.catch(() => {});
+
+  const app = await buildServer(loadConfig({
+    SQLITE_PATH: ':memory:',
+    CACHE_SQLITE_PATH: ':memory:',
+    LOG_LEVEL: 'silent',
+    TRANSCODE_CACHE_PATH: root,
+    TRANSCODE_CLEANUP_INTERVAL_SEC: '3600',
+    TRANSCODE_ARTIFACT_MAX_AGE_SEC: '0',
+    TRANSCODE_CACHE_MAX_BYTES: '200',
+  }));
+  t.after(() => app.close());
+
+  await oldRemoved;
+  await assert.rejects(fs.stat(oldFile), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(oldDir), { code: 'ENOENT' });
+  assert.equal((await fs.stat(midFile)).size, 100);
+  assert.equal((await fs.stat(newFile)).size, 100);
+  assert.equal((await fs.stat(tmpFile)).size, 100);
+});

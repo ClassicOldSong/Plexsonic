@@ -560,10 +560,14 @@ export async function updatePlexPlaybackStatus({
     : 0;
 
   const itemKey = `/library/metadata/${encodeURIComponent(String(itemId))}`;
+  const normalizedClientName = String(clientName || 'Subsonic Client').trim() || 'Subsonic Client';
+  const normalizedProduct = String(product || 'Plexsonic Bridge').trim() || 'Plexsonic Bridge';
   const timelineHeaders = {
-    'X-Plex-Product': String(product || 'Plexsonic Bridge'),
+    'X-Plex-Product': normalizedProduct,
     'X-Plex-Client-Identifier': String(clientIdentifier || 'plexsonic-subsonic'),
-    'X-Plex-Device-Name': String(clientName || 'Subsonic Client'),
+    'X-Plex-Device': normalizedClientName,
+    'X-Plex-Device-Name': normalizedClientName,
+    'X-Plex-Platform': 'Subsonic',
     'X-Plex-Provides': 'player',
   };
 
